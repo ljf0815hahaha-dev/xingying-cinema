@@ -1,0 +1,39 @@
+{
+  "name": "dd-media-aggregator",
+  "version": "1.0.0",
+  "description": "零外部依赖的影视聚合后端服务（dduotv + MacCMS 双路线 + WASM 解码 + 域名自愈）",
+  "main": "cli.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node cli.js serve",
+    "test": "node --test test/*.test.js",
+    "health": "node cli.js health",
+    "warmup": "node cli.js warmup",
+    "pm2:start": "pm2 start cli.js --name dd-media-api -- serve",
+    "pm2:stop": "pm2 stop dd-media-api",
+    "pm2:restart": "pm2 restart dd-media-api",
+    "pm2:logs": "pm2 logs dd-media-api"
+  },
+  "pm2": {
+    "apps": [
+      {
+        "name": "dd-media-api",
+        "script": "cli.js",
+        "args": "serve",
+        "instances": 1,
+        "autorestart": true,
+        "watch": false,
+        "max_memory_restart": "512M",
+        "env": {
+          "NODE_ENV": "production",
+          "DD_PORT": "8849",
+          "DD_LOG_LEVEL": "info"
+        }
+      }
+    ]
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

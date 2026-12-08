@@ -1,0 +1,51 @@
+name: Build iOS IPA (XingYingCinema)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project XingYingCinema.xcodeproj \
+            -scheme XingYingCinema \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package IPA
+        working-directory: ios-app
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/XingYingCinema.app Payload/
+          zip -r XingYingCinema.ipa Payload
+          ls -lh XingYingCinema.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XingYingCinema-iOS-IPA
+          path: ios-app/XingYingCinema.ipa
+          retention-days: 90

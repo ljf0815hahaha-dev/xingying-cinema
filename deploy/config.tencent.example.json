@@ -1,0 +1,22 @@
+{
+  "PORT": 8849,
+  "HOST": "127.0.0.1",
+  "LOG_LEVEL": "info",
+  "CACHE_DIR": "./data",
+  "ADMIN_TOKEN": "REPLACE_WITH_STRONG_RANDOM_TOKEN",
+  "UPSTREAM_A": "",
+  "PREFER_MACCMS": true,
+  "ENABLE_REMOTE_PROBE": false,
+  "TTL": {
+    "home": 900000,
+    "detail": 600000,
+    "search": 300000,
+    "maccms": 900000,
+    "sourceFail": 600000,
+    "domains": 1800000
+  },
+  "IMAGE_PROXY": {
+    "enableDiskCache": true,
+    "maxBytes": 5242880
+  }
+}

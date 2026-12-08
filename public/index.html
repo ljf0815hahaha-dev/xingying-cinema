@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="星影聚合" />
+  <meta name="theme-color" content="#080a10" />
+  <title>星影聚合 · CINEMA</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/favicon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
+  <script src="/app.js?v=6" defer></script>
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <!-- 顶部毛玻璃导航栏 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#home" id="brandBtn">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+            <path d="M8 5.14v14l11-7-11-7z"/>
+          </svg>
+        </span>
+        <span class="brand-text">星影聚合</span>
+        <span class="brand-sub">CINEMA</span>
+      </a>
+
+      <nav class="nav-tabs" id="navTabs" aria-label="影片分类">
+        <button class="nav-tab active" data-target="home">首页</button>
+        <button class="nav-tab" data-target="cat-1">电影</button>
+        <button class="nav-tab" data-target="cat-2">剧集</button>
+        <button class="nav-tab" data-target="cat-3">动漫</button>
+        <button class="nav-tab" data-target="cat-4">综艺</button>
+      </nav>
+
+      <form class="search-box" id="searchForm" role="search">
+        <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="M20 20l-3.5-3.5"/>
+        </svg>
+        <input
+          type="search"
+          id="searchInput"
+          placeholder="搜索片名、动漫、剧集（如：仙逆）..."
+          autocomplete="off"
+        />
+        <button type="submit" class="search-submit">搜索</button>
+      </form>
+
+      <button class="status-pill" id="statusBtn" title="查看服务健康与缓存指标">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">检测中</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 主内容区 -->
+  <main class="main-wrap">
+    <!-- 视图 1：首页 -->
+    <section id="homeView" class="view active">
+      <!-- Hero 大图推荐位 -->
+      <section class="hero" id="heroSection">
+        <div class="hero-skeleton shimmer"></div>
+      </section>
+
+      <!-- 热搜词条 -->
+      <section class="hot-bar" id="hotBar" hidden>
+        <span class="hot-label">热门搜索</span>
+        <div class="hot-chips" id="hotChips"></div>
+      </section>
+
+      <!-- 继续观看（localStorage） -->
+      <section class="section" id="historySection" hidden>
+        <div class="section-head">
+          <h2 class="section-title">继续观看</h2>
+          <button class="text-btn" id="clearHistoryBtn">清空记录</button>
+        </div>
+        <div class="history-row" id="historyRow"></div>
+      </section>
+
+      <!-- 4 分类片单 -->
+      <div id="categoriesContainer">
+        <div class="section">
+          <div class="section-head"><h2 class="section-title">正在加载精彩内容...</h2></div>
+          <div class="card-grid">
+            <div class="card-skeleton shimmer"></div>
+            <div class="card-skeleton shimmer"></div>
+            <div class="card-skeleton shimmer"></div>
+            <div class="card-skeleton shimmer"></div>
+            <div class="card-skeleton shimmer"></div>
+            <div class="card-skeleton shimmer"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 视图 2：搜索结果 -->
+    <section id="searchView" class="view" hidden>
+      <div class="view-header">
+        <button class="back-btn" id="searchBackBtn">← 返回首页</button>
+        <div class="search-meta">
+          <h1 id="searchTitle">搜索结果</h1>
+          <div class="route-badges" id="searchRoutes"></div>
+        </div>
+      </div>
+      <div class="card-grid" id="searchGrid"></div>
+      <div class="empty-state" id="searchEmpty" hidden>
+        <div class="empty-icon">🎬</div>
+        <p>没有找到相关影片，换个关键词试试吧</p>
+      </div>
+    </section>
+
+    <!-- 视图 3：影院播放页 -->
+    <section id="playerView" class="view" hidden>
+      <div class="player-topbar">
+        <button class="back-btn" id="playerBackBtn">← 返回</button>
+        <div class="player-crumb">
+          <span class="crumb-title" id="playerTitle">加载中...</span>
+          <span class="crumb-ep" id="playerEpBadge"></span>
+          <span class="crumb-src" id="playerSrcBadge"></span>
+        </div>
+        <div class="player-actions">
+          <button class="action-btn" id="prevEpBtn" title="上一集">上一集</button>
+          <button class="action-btn" id="nextEpBtn" title="下一集">下一集</button>
+          <button class="action-btn accent" id="switchNextSourceBtn" title="自动切换下一条可用线路">换线路</button>
+          <button class="action-btn" id="copyUrlBtn" title="复制真实播放地址到 PotPlayer/VLC">复制直链</button>
+          <button class="action-btn" id="diagnoseBtn" title="逐层诊断播放链路">链路诊断</button>
+        </div>
+      </div>
+
+      <div class="theater-layout">
+        <!-- 左侧：主播放器（全自定义手势影院播放器，不依赖 iOS 原生控件） -->
+        <div class="theater-stage">
+          <div class="video-shell" id="videoShell">
+            <video id="videoPlayer" playsinline webkit-playsinline x5-playsinline preload="auto"></video>
+            <div class="brightness-mask" id="brightnessMask"></div>
+
+            <!-- 手势交互层：单击显隐、双击暂停/播放、长按2x快进、左右滑快进退、上下滑亮度/音量 -->
+            <div class="gesture-layer" id="gestureLayer"></div>
+
+            <!-- 顶部 2x 长按快进提示 -->
+            <div class="speed-hud" id="speedHud" hidden>⚡ 2.0x 倍速快进中</div>
+
+            <!-- 中央手势进度/音量/亮度 HUD -->
+            <div class="gesture-hud" id="gestureHud" hidden></div>
+
+            <!-- 自定义顶部栏（全屏或呼出控制栏时显示） -->
+            <div class="player-hud-top" id="playerHudTop">
+              <button class="hud-icon-btn" id="hudExitFullBtn" title="退出全屏" hidden>←</button>
+              <div class="hud-title-wrap">
+                <span class="hud-title" id="hudTitle">加载中...</span>
+                <span class="hud-sub" id="hudSub"></span>
+              </div>
+              <span class="hud-hint">长按2x · 左右滑调进度</span>
+            </div>
+
+            <!-- 自定义底部控制条 -->
+            <div class="player-hud-bottom" id="playerHudBottom">
+              <div class="progress-wrap" id="progressWrap">
+                <div class="progress-track">
+                  <div class="progress-buffered" id="progressBuffered"></div>
+                  <div class="progress-played" id="progressPlayed">
+                    <span class="progress-thumb"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="ctrl-row">
+                <div class="ctrl-left">
+                  <button class="ctrl-btn" id="ctrlPlayBtn" aria-label="播放/暂停">▶</button>
+                  <button class="ctrl-btn" id="ctrlNextBtn" title="下一集" aria-label="下一集">⏭</button>
+                  <span class="ctrl-time" id="ctrlTime">00:00 / 00:00</span>
+                </div>
+                <div class="ctrl-right">
+                  <button class="ctrl-chip" id="ctrlSpeedBtn" title="切换倍速">1.0x</button>
+                  <button class="ctrl-chip" id="ctrlSourcesBtn" title="切换线路">线路</button>
+                  <button class="ctrl-chip accent" id="ctrlEpisodesBtn" title="选择剧集">选集</button>
+                  <button class="ctrl-btn" id="ctrlNativeFullBtn" title="系统原生全屏（隐藏浏览器栏）" aria-label="系统全屏">⤢</button>
+                  <button class="ctrl-btn" id="ctrlFullBtn" title="横屏全屏（保留手势与选集）" aria-label="横屏全屏">⛶</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 播放器内右侧滑出抽屉（全屏也能直接选集/切线路） -->
+            <div class="player-drawer" id="playerDrawer" hidden>
+              <div class="drawer-head">
+                <span id="drawerTitle">选集</span>
+                <button class="drawer-close" id="drawerCloseBtn" aria-label="关闭">✕</button>
+              </div>
+              <div class="drawer-body" id="drawerBody"></div>
+            </div>
+
+            <div class="video-overlay" id="videoOverlay">
+              <div class="spinner"></div>
+              <div class="overlay-msg" id="overlayMsg">正在通过 WASM 解析高速播放线路...</div>
+            </div>
+            <div class="video-error" id="videoError" hidden>
+              <div class="error-icon">⚠️</div>
+              <div class="error-title" id="errorTitle">当前线路暂不可播</div>
+              <div class="error-desc" id="errorDesc"></div>
+              <div class="error-actions">
+                <button class="primary-btn" id="retryPlayBtn">重试解析</button>
+                <button class="action-btn" id="errorNextSourceBtn">切换其他线路</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 影片详情信息卡 -->
+          <div class="vod-info-card" id="vodInfoCard">
+            <img class="vod-poster" id="vodPoster" alt="" />
+            <div class="vod-meta">
+              <div class="vod-meta-head">
+                <h2 id="vodName"></h2>
+                <span class="badge" id="vodRemarks"></span>
+              </div>
+              <div class="vod-tags" id="vodTags"></div>
+              <p class="vod-synopsis" id="vodSynopsis"></p>
+            </div>
+          </div>
+
+          <!-- 诊断结果折叠面板 -->
+          <div class="diagnose-panel" id="diagnosePanel" hidden>
+            <div class="diagnose-head">
+              <h3>链路诊断报告</h3>
+              <button class="text-btn" id="closeDiagnoseBtn">收起</button>
+            </div>
+            <pre class="diagnose-pre" id="diagnoseOutput"></pre>
+          </div>
+        </div>
+
+        <!-- 右侧：线路与选集控制台 -->
+        <aside class="theater-sidebar">
+          <div class="panel-block">
+            <div class="panel-head">
+              <h3>播放线路</h3>
+              <span class="panel-hint" id="sourceCountHint">0 条</span>
+            </div>
+            <div class="source-list" id="sourceList"></div>
+          </div>
+
+          <div class="panel-block episodes-block">
+            <div class="panel-head">
+              <h3>选集</h3>
+              <div class="ep-controls">
+                <label class="toggle-wrap" title="当前集播完自动播放下一集">
+                  <input type="checkbox" id="autoNextToggle" checked />
+                  <span>连播</span>
+                </label>
+                <button class="text-btn" id="reverseEpBtn">倒序</button>
+              </div>
+            </div>
+            <div class="ep-range-tabs" id="epRangeTabs" hidden></div>
+            <div class="episode-grid" id="episodeGrid"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- 系统健康与指标抽屉 -->
+  <div class="modal-backdrop" id="statusModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>服务健康与运行指标</h2>
+        <button class="icon-close" id="closeStatusModal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="statusModalBody">
+        <div class="spinner-inline">正在拉取实时状态...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>
