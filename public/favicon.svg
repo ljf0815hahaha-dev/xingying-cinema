@@ -1,11 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#fbbf24"/>
-      <stop offset="100%" stop-color="#f97316"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff85b3"/>
+      <stop offset="100%" stop-color="#ffa987"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="#111521"/>
-  <rect x="3" y="3" width="58" height="58" rx="13" fill="none" stroke="url(#g)" stroke-width="2.5" stroke-opacity="0.7"/>
-  <path d="M25 19.5L47 32L25 44.5Z" fill="url(#g)"/>
+  <rect width="64" height="64" rx="18" fill="url(#bg)"/>
+  <!-- 小皇冠 -->
+  <path d="M18 22 L23 13 L32 19 L41 13 L46 22 Z" fill="#fff5cc" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- 圆润播放键 -->
+  <rect x="16" y="25" width="32" height="26" rx="11" fill="#ffffff" fill-opacity="0.95"/>
+  <path d="M28.5 32.5 C28.5 31.1 30 30.3 31.2 31 L39.2 35.8 C40.3 36.5 40.3 38.1 39.2 38.8 L31.2 43.6 C30 44.3 28.5 43.5 28.5 42.1 Z" fill="#ff6b9d"/>
+  <!-- 可爱腮红点 -->
+  <circle cx="22.5" cy="42.5" r="2.2" fill="#ffb8cf"/>
+  <circle cx="41.5" cy="42.5" r="2.2" fill="#ffb8cf"/>
 </svg>

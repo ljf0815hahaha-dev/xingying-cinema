@@ -337,12 +337,19 @@ async function discover({ force = false } = {}) {
   const ttlMs = config.TTL.domains;
 
   if (!force) {
-    if (memoryCache && memoryCache.base && Date.now() - memoryCache.at < ttlMs) {
+    if (memoryCache && memoryCache.base) {
+      if (Date.now() - memoryCache.at >= ttlMs && !inflightDiscover) {
+        // SWR：先 0ms 返回现有域名，后台静默刷新，不阻塞用户的 /detail 请求
+        discover({ force: true }).catch(() => {});
+      }
       return memoryCache;
     }
     const disk = readCache();
-    if (disk && disk.base && Date.now() - disk.at < ttlMs) {
+    if (disk && disk.base) {
       memoryCache = disk;
+      if (Date.now() - disk.at >= ttlMs && !inflightDiscover) {
+        discover({ force: true }).catch(() => {});
+      }
       return disk;
     }
   }

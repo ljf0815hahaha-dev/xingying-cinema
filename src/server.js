@@ -46,6 +46,7 @@ const { proxyMedia, CORS: PROXY_CORS } = require("./core/proxy.js");
 const { FastClient } = require("./fast/fast.js");
 const { PlayFast } = require("./fast/playfast.js");
 const dduotv = require("./upstream/dduotv.js");
+const hongniuSync = require("./upstream/hongniu_sync.js");
 
 const fastClient = new FastClient();
 const playFast = new PlayFast(fastClient);
@@ -342,21 +343,58 @@ async function handleRequest(req, res) {
       return;
     }
 
+/** 后台异步预取 HLS 的 enc.key 与前 2 个 .ts 分片进入内存缓存，实现红牛起播 0ms 吐字节 */
+async function prefetchHlsStart(m3u8Url) {
+  if (!m3u8Url || !/^https?:\/\//i.test(m3u8Url)) return;
+  try {
+    const r = await playFast.fetchExternal(m3u8Url, { timeout: 6000 });
+    if (!r || !r.text || !r.text.includes("#EXTM3U")) return;
+    const base = m3u8Url.slice(0, m3u8Url.lastIndexOf("/") + 1);
+    const resolveRel = (u) => (/^https?:\/\//i.test(u) ? u : new URL(u, base).toString());
+    const targets = [];
+    const keyMatch = r.text.match(/#EXT-X-KEY:[^\n]*URI="([^"]+)"/);
+    if (keyMatch && keyMatch[1]) {
+      targets.push({ url: resolveRel(keyMatch[1]), ct: "application/octet-stream" });
+    }
+    const segs = r.text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#") && !/\.m3u8(\?|$)/i.test(l))
+      .slice(0, 2);
+    for (const seg of segs) {
+      targets.push({ url: resolveRel(seg), ct: "video/mp2t" });
+    }
+    await Promise.allSettled(
+      targets.map(async (t) => {
+        if (playFast.segGet(t.url)) return;
+        const sr = await playFast.fetchExternal(t.url, { timeout: 8000 });
+        if (sr && sr.status >= 200 && sr.status < 300 && sr.buf && sr.buf.length > 0 && sr.buf.length <= 6 * 1024 * 1024) {
+          playFast.segSet(t.url, sr.buf, t.ct);
+        }
+      })
+    );
+  } catch {}
+}
+
     // /proxy 必须在所有路由之前处理，直接走 proxyMedia 流式转发，不走 JSON 包装与鉴权
     if ((method === "GET" || method === "HEAD") && pathname === "/proxy") {
       const targetUrl = parsedUrl.searchParams.get("u") || parsedUrl.searchParams.get("url") || "";
-      // 若命中 PlayFast 预取分片内存缓存且无 Range，直接 0ms 吐字节
-      if (method === "GET" && !req.headers.range && targetUrl) {
+      // 若命中 PlayFast 预取分片内存缓存（无 Range 或 bytes=0-），直接 0ms 吐字节
+      const reqRange = req.headers.range || "";
+      if (method === "GET" && (!reqRange || reqRange === "bytes=0-") && targetUrl) {
         const segHit = playFast.segGet(targetUrl);
         if (segHit) {
-          res.writeHead(200, {
+          const isPartial = reqRange === "bytes=0-";
+          res.writeHead(isPartial ? 206 : 200, {
             ...PROXY_CORS,
             "Content-Type": segHit.ct || "video/mp2t",
             "Content-Length": segHit.buf.length,
+            ...(isPartial ? { "Content-Range": `bytes 0-${segHit.buf.length - 1}/${segHit.buf.length}` } : {}),
+            "Accept-Ranges": "bytes",
             "X-Seg-Cache": "HIT",
           });
           res.end(segHit.buf);
-          statusCode = 200;
+          statusCode = isPartial ? 206 : 200;
           return;
         }
       }
@@ -386,6 +424,7 @@ async function handleRequest(req, res) {
       method === "GET" &&
       (pathname === "/styles.css" ||
         pathname === "/app.js" ||
+        pathname === "/hls.min.js" ||
         pathname === "/favicon.svg" ||
         pathname === "/manifest.json")
     ) {
@@ -449,16 +488,19 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, error: "缺少必填参数 id" }, startMs);
         return;
       }
-      const episode = Number(parsedUrl.searchParams.get("episode") || parsedUrl.searchParams.get("ep") || 1);
-      const source = parsedUrl.searchParams.get("source") || null;
+      const episode = parsedUrl.searchParams.get("episode") || parsedUrl.searchParams.get("ep") || 1;
+      const source = parsedUrl.searchParams.get("source") || undefined;
       const r = await withEndpointTimeout(
-        playFast.resolve(id, { episode, source }),
+        unified.playback(id, { episode, source }),
         timeoutMs,
         pathname
       );
       if (!r.ok) {
         sendJson(res, 200, { ...r, elapsed: Date.now() - startMs }, startMs);
         return;
+      }
+      if (r.m3u8 && (r.type === "hls" || r.player === "hls")) {
+        prefetchHlsStart(r.m3u8).catch(() => {});
       }
       const needProxy = Boolean(r.isMixedContent) || /^http:\/\//i.test(r.m3u8);
       sendJson(
@@ -469,6 +511,70 @@ async function handleRequest(req, res) {
           playUrl: needProxy ? `/proxy?u=${encodeURIComponent(r.m3u8)}` : r.m3u8,
           proxied: needProxy,
           elapsed: Date.now() - startMs,
+        },
+        startMs
+      );
+      return;
+    }
+
+    if (method === "GET" && pathname === "/ranking") {
+      let rankings = [];
+      try {
+        const fr = await withEndpointTimeout(fastClient.ranking(), timeoutMs, pathname);
+        rankings = (fr.json && fr.json.data && fr.json.data.rankings) || [];
+      } catch {
+        try {
+          rankings = await withEndpointTimeout(dduotv.rankingList(), timeoutMs, pathname);
+        } catch {}
+      }
+      if (!rankings.length) {
+        rankings = await withEndpointTimeout(unified.fallbackRanking(), timeoutMs, pathname);
+      }
+      sendJson(res, 200, { ok: true, rankings }, startMs);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/filter") {
+      const typeName = parsedUrl.searchParams.get("type_name") || "电影";
+      const page = Number(parsedUrl.searchParams.get("page") || 1);
+      const sort = parsedUrl.searchParams.get("sort") || "hits";
+      const cls = parsedUrl.searchParams.get("class") || undefined;
+      const area = parsedUrl.searchParams.get("area") || undefined;
+      const year = parsedUrl.searchParams.get("year") || undefined;
+      let items = [];
+      try {
+        const fr = await withEndpointTimeout(
+          fastClient.filter({ type_name: typeName, page, sort, class: cls, area, year }),
+          timeoutMs,
+          pathname
+        );
+        items = (fr.json && Array.isArray(fr.json.data) && fr.json.data) || [];
+      } catch {
+        try {
+          items = await withEndpointTimeout(
+            dduotv.filterVod({ typeName, page, sort, class: cls, area, year }),
+            timeoutMs,
+            pathname
+          );
+        } catch {}
+      }
+      if (!items.length) {
+        items = await withEndpointTimeout(
+          unified.fallbackFilter({ typeName, page }),
+          timeoutMs,
+          pathname
+        );
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          typeName,
+          page,
+          hasMore: items.length >= 18,
+          items,
+          filters: dduotv.TYPE_ENUM[typeName] || { class: [], area: [], year: [] },
         },
         startMs
       );
@@ -820,9 +926,11 @@ async function startServer(opts = {}) {
     });
   });
 
-  // 2.5 启动后后台异步预热（HTTP/2 连接池 + 域名 + 首页 + 排行）
+  // 2.5 启动后后台异步预热（HTTP/2 连接池 + 域名 + 红牛每日同步 + 首页 + 排行）
   if (opts.warmup !== false) {
+    hongniuSync.startDailySync();
     setImmediate(() => {
+      hongniuSync.syncHongniu().catch(() => {});
       fastClient
         .boot()
         .then((info) => {

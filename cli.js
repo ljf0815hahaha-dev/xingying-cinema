@@ -27,6 +27,7 @@ const { createLogger } = require("./src/infra/logger.js");
 const wasm = require("./src/infra/wasm.js");
 const resolver = require("./src/upstream/resolver.js");
 const maccms = require("./src/upstream/maccms.js");
+const hongniuSync = require("./src/upstream/hongniu_sync.js");
 const playable = require("./src/core/playable.js");
 const unified = require("./src/core/unified.js");
 const { startServer } = require("./src/server.js");
@@ -197,6 +198,15 @@ async function main() {
         samples,
       });
       printJson(res);
+      return;
+    }
+
+    case "sync": {
+      const [hn, dd] = await Promise.all([
+        hongniuSync.syncHongniu(),
+        resolver.discover({ force: true }).catch((e) => ({ error: e.message })),
+      ]);
+      printJson({ ok: true, hongniu: hn, dduotv: { base: dd.base, hosts: (dd.hosts || []).length } });
       return;
     }
 

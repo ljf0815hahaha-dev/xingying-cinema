@@ -23,7 +23,7 @@ targets:
     info:
       path: XingYingCinema/Info.plist
       properties:
-        CFBundleDisplayName: 星影聚合
+        CFBundleDisplayName: 万能的小王宝宝
         CFBundleName: XingYingCinema
         CFBundleIdentifier: cn.luopanpan.xingying
         CFBundleShortVersionString: "1.0.0"

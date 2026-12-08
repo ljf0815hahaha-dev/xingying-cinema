@@ -42,6 +42,90 @@ const SHARE_PAGE_TIMEOUT_MS = 12000;
 /** MacCMS 搜索源短熔断表：host -> 冷却截止时间戳 */
 const macSearchCooldown = new Map();
 
+/** 规范化片名用于双源自动补全匹配（兼容中文数字“第四季”与“第4季”） */
+function normalizeMatchTitle(name) {
+  const cnMap = { "一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9", "十": "10" };
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[一二三四五六七八九十]/g, (ch) => cnMap[ch] || ch)
+    .replace(/[\s\-_·:：,，.。!！?？()（）【】\[\]《》'"]/g, "")
+    .trim();
+}
+
+/** 仅保留配置允许的多多线路（默认仅保留 BBA / BB蓝光） */
+function filterAllowedDduoSources(sources) {
+  const allowed = Array.isArray(config.ALLOWED_DDUO_SOURCES) ? config.ALLOWED_DDUO_SOURCES : null;
+  if (!allowed || !allowed.length) return sources;
+  const set = new Set(allowed.map((s) => String(s).toLowerCase()));
+  return (sources || []).filter((s) => set.has(String(s.source || "").toLowerCase()));
+}
+
+/** 仅保留红牛的 m3u8 直连线路（剔除网页短链），并重命名为「红牛高清」 */
+function pickHongniuM3u8Sources(vod, srcInfo) {
+  const groups = maccms.parsePlay(vod);
+  const m3u8Groups = groups.filter((g) => /m3u8/i.test(g.from) || (g.episodes[0] && /\.m3u8/i.test(g.episodes[0].url)));
+  const chosen = m3u8Groups.length ? m3u8Groups : groups.slice(0, 1);
+  return chosen.map((g, idx) => ({
+    source: g.from || "hnm3u8",
+    sourceName: `${srcInfo.name}高清`,
+    sort: 10 + idx,
+    decodeStatus: "0",
+    referer: srcInfo.ref || null,
+    episodes: g.episodes,
+  }));
+}
+
+/** 根据片名从红牛资源站自动查找同名影片的线路（用于双源自动补全） */
+async function findHongniuMatch(vodName) {
+  if (!config.ENABLE_MACCMS || !vodName) return [];
+  const targetNorm = normalizeMatchTitle(vodName);
+  if (!targetNorm) return [];
+  const shortQuery = String(vodName).replace(/第[0-9一二三四五六七八九十]+[季部].*$/, "").trim() || vodName;
+  for (const src of maccms.getSources()) {
+    try {
+      let res = await maccms.search(src, vodName, { pg: 1, timeoutMs: 2500, retries: 0 });
+      if ((!res.items || !res.items.length) && shortQuery !== vodName) {
+        res = await maccms.search(src, shortQuery, { pg: 1, timeoutMs: 2500, retries: 0 });
+      }
+      const items = res.items || [];
+      const hit =
+        items.find((it) => normalizeMatchTitle(it.vod_name) === targetNorm) ||
+        items.find((it) => normalizeMatchTitle(it.vod_name).includes(targetNorm)) ||
+        items.find((it) => targetNorm.includes(normalizeMatchTitle(it.vod_name)));
+      if (hit) {
+        return pickHongniuM3u8Sources(hit, src);
+      }
+    } catch (err) {
+      log.debug(`红牛自动补全失败 (${vodName}): ${err.message}`);
+    }
+  }
+  return [];
+}
+
+/** 根据片名从多多影视自动查找同名影片的 BB蓝光 线路（用于双源自动补全） */
+async function findDduoBbaMatch(vodName) {
+  if (!vodName) return [];
+  const targetNorm = normalizeMatchTitle(vodName);
+  if (!targetNorm) return [];
+  const shortQuery = String(vodName).replace(/第[0-9一二三四五六七八九十]+[季部].*$/, "").trim() || vodName;
+  try {
+    let list = await dduotv.searchIndex(vodName, 1, 8);
+    if ((!list || !list.length) && shortQuery !== vodName) {
+      list = await dduotv.searchIndex(shortQuery, 1, 8);
+    }
+    const hit =
+      (list || []).find((it) => normalizeMatchTitle(it.vod_name) === targetNorm) ||
+      (list || []).find((it) => normalizeMatchTitle(it.vod_name).includes(targetNorm));
+    if (!hit) return [];
+    const det = await dduotv.vodDetail(hit.vod_id);
+    if (!det) return [];
+    return filterAllowedDduoSources(det.sources);
+  } catch (err) {
+    log.debug(`多多 BB蓝光自动补全失败 (${vodName}): ${err.message}`);
+    return [];
+  }
+}
+
 /* ---------------- 归一化与合并工具 ---------------- */
 
 /**
@@ -115,14 +199,95 @@ function mergeByName(routeResults) {
 
 /* ---------------- 1. 首页 ---------------- */
 
+const MAC_CATEGORY_MAP = [
+  { id: 1, name: "电影", en: "movie", macTypeId: 5 },    // 动作片（红牛父分类 1-4 为空壳，须查子分类）
+  { id: 2, name: "剧集", en: "tv", macTypeId: 12 },      // 国产剧
+  { id: 4, name: "动漫", en: "anime", macTypeId: 36 },   // 中国动漫
+  { id: 3, name: "综艺", en: "variety", macTypeId: 39 }, // 大陆综艺
+];
+
+function formatMacAsCard(v) {
+  return {
+    id: `mac:${v.vod_id}`,
+    vod_id: v.vod_id,
+    vod_name: v.vod_name || "",
+    vod_pic: v.vod_pic || "",
+    vod_year: String(v.vod_year || ""),
+    vod_area: String(v.vod_area || ""),
+    vod_remarks: v.vod_remarks || "",
+    vod_actor: v.vod_actor || "",
+    vod_content: v.vod_content || "",
+    type_name: v.type_name || "",
+    src: "maccms",
+  };
+}
+
+/** 当多多影视暂时 403/不可达时，自动用红牛 11 万片库构建首页，保证站点永不白屏 */
+async function buildMacFallbackHome() {
+  const src = maccms.getSources()[0];
+  if (!src) throw new Error("暂无可用的备用资源站");
+  const groups = await Promise.all(
+    MAC_CATEGORY_MAP.map(async (cat) => {
+      try {
+        const res = await maccms.list(src, { pg: 1, t: cat.macTypeId });
+        const videos = (res.items || []).slice(0, 12).map(formatMacAsCard);
+        return { id: cat.id, name: cat.name, en: cat.en, videos };
+      } catch {
+        return { id: cat.id, name: cat.name, en: cat.en, videos: [] };
+      }
+    })
+  );
+  const all = groups.flatMap((g) => g.videos);
+  const recommend = all.filter((v) => v.vod_pic).slice(0, 8);
+  const hotSearch = all.slice(0, 10).map((v) => ({ vod_id: v.vod_id, vod_name: v.vod_name }));
+  return {
+    siteConfig: { domain: config.LANDING_URL, fallback: "hongniu" },
+    categories: groups.filter((g) => g.videos.length > 0),
+    hotSearch,
+    recommend,
+  };
+}
+
+/** 排行榜红牛兜底 */
+async function fallbackRanking() {
+  const src = maccms.getSources()[0];
+  if (!src) return [];
+  const groups = await Promise.all(
+    MAC_CATEGORY_MAP.map(async (cat) => {
+      try {
+        const res = await maccms.list(src, { pg: 1, t: cat.macTypeId });
+        return {
+          type_id: cat.id,
+          type_name: cat.name,
+          videos: (res.items || []).slice(0, 20).map(formatMacAsCard),
+        };
+      } catch {
+        return { type_id: cat.id, type_name: cat.name, videos: [] };
+      }
+    })
+  );
+  return groups.filter((g) => g.videos.length > 0);
+}
+
+/** 分类片库红牛兜底 */
+async function fallbackFilter({ typeName = "电影", page = 1 } = {}) {
+  const src = maccms.getSources()[0];
+  if (!src) return [];
+  const cat = MAC_CATEGORY_MAP.find((c) => c.name === typeName) || MAC_CATEGORY_MAP[0];
+  const res = await maccms.list(src, { pg: page, t: cat.macTypeId });
+  return (res.items || []).map(formatMacAsCard);
+}
+
 /**
- * 获取首页数据（带 10 分钟缓存）。
+ * 获取首页数据（带缓存；多多影视临时 403/不可达时自动无缝切换红牛片库）。
  * @returns {Promise<{ siteConfig: object, categories: Array<object>, hotSearch: Array<object>, recommend: Array<object> }>}
  */
 async function home() {
-  return defaultCache.getOrSet("unified:home", config.TTL.home, async () => {
+  const cached = defaultCache.get("unified:home");
+  if (cached !== undefined) return cached;
+  try {
     const data = await dduotv.indexHome();
-    return {
+    const out = {
       siteConfig: data.siteConfig || { domain: config.LANDING_URL },
       categories: (data.categories || []).map((c) => ({
         id: c.type_id,
@@ -133,7 +298,15 @@ async function home() {
       hotSearch: data.hotSearch || [],
       recommend: data.recommend || [],
     };
-  });
+    defaultCache.set("unified:home", out, config.TTL.home);
+    return out;
+  } catch (err) {
+    log.warn(`多多影视首页暂不可用 (${err.message.slice(0, 80)})，自动切换红牛片库兜底`);
+    const fallback = await buildMacFallbackHome();
+    // 兜底结果缓存 2 分钟，多多恢复后自动切回
+    defaultCache.set("unified:home", fallback, 120);
+    return fallback;
+  }
 }
 
 /* ---------------- 2. 多源并行搜索 ---------------- */
@@ -231,10 +404,14 @@ async function search(wd, opts = {}) {
  * @returns {Promise<object|null>}
  */
 async function loadDduoDetail(vodId) {
-  return defaultCache.getOrSet(`unified:detail:dd:${vodId}`, config.TTL.detail, async () => {
+  return defaultCache.getOrSet(`unified:detail:dd:v3:${vodId}`, config.TTL.detail, async () => {
     const res = await dduotv.vodDetail(vodId);
     if (!res) return null;
-    for (const s of res.sources) {
+    // 只保留 BB蓝光 (BBA)，并自动按片名从红牛补全高清 m3u8 线路
+    const bbaSources = filterAllowedDduoSources(res.sources);
+    const hnSources = await findHongniuMatch(res.vod.vod_name);
+    const mergedSources = [...bbaSources, ...hnSources];
+    for (const s of mergedSources) {
       scores.setSortHint(s.source, s.sort);
     }
     return {
@@ -247,24 +424,26 @@ async function loadDduoDetail(vodId) {
       remarks: res.vod.vod_remarks || "",
       content: res.vod.vod_content || "",
       src: "dduotv",
-      rawSources: res.sources,
+      rawSources: mergedSources,
     };
   });
 }
 
 /**
- * 内部加载 MacCMS 详情（带 10 分钟缓存）。
+ * 内部加载 MacCMS 详情（带 10 分钟缓存，并自动补全多多 BB蓝光 线路）。
  * @param {string|number} vodId
  * @returns {Promise<object|null>}
  */
 async function loadMacDetail(vodId) {
-  return defaultCache.getOrSet(`unified:detail:mac:${vodId}`, config.TTL.maccms, async () => {
+  return defaultCache.getOrSet(`unified:detail:mac:v3:${vodId}`, config.TTL.maccms, async () => {
     for (const src of maccms.getSources()) {
       try {
         const items = await maccms.byIds(src, vodId);
         if (!items.length) continue;
         const v = items[0];
-        const groups = maccms.parsePlay(v);
+        const hnSources = pickHongniuM3u8Sources(v, src);
+        const bbaSources = await findDduoBbaMatch(v.vod_name);
+        const mergedSources = [...bbaSources, ...hnSources];
         return {
           id: `mac:${vodId}`,
           vodId: String(vodId),
@@ -276,13 +455,7 @@ async function loadMacDetail(vodId) {
           content: v.vod_content || "",
           src: `maccms:${src.name}`,
           referer: src.ref || null,
-          rawSources: groups.map((g, idx) => ({
-            source: g.from,
-            sourceName: g.from,
-            sort: idx + 1,
-            decodeStatus: "0",
-            episodes: g.episodes,
-          })),
+          rawSources: mergedSources,
         };
       } catch (err) {
         log.debug(`MacCMS 详情查询失败 (${src.name}, id=${vodId}): ${err.message}`);
@@ -497,7 +670,54 @@ function pickEpisode(episodes, episodeOpt) {
 }
 
 /**
- * 解析可播地址（两轮兜底，绝不返回未经探测/解码的地址）。
+ * 并行探测多个候选源（如 BB蓝光 + 红牛高清），按「清晰度权重 + 实测延迟」选出最优可播线路。
+ */
+async function selectBestPlayable(candidates, episodeOpt, attempts) {
+  const tasks = candidates.map(async (s) => {
+    const ep = pickEpisode(s.episodes, episodeOpt) || s.episodes[0];
+    if (!ep) return null;
+    const t0 = Date.now();
+    const localAttempts = [];
+    const hit = await trySource(s, ep, localAttempts, { referer: s.referer || null });
+    const ms = Date.now() - t0;
+    return { s, hit, ms, localAttempts };
+  });
+
+  const results = (await Promise.all(tasks)).filter(Boolean);
+  const sourceLatencies = {};
+  for (const r of results) {
+    attempts.push(...r.localAttempts);
+    sourceLatencies[r.s.source] = {
+      ok: Boolean(r.hit),
+      ms: r.ms,
+      label: r.s.sourceName || r.s.source,
+    };
+  }
+
+  const okList = results.filter((r) => r.hit);
+  if (!okList.length) return { best: null, sourceLatencies };
+
+  // 优先选 BB蓝光（国内大厂直链 MP4，支持 Range 随拖随播），红牛高清作为稳定兜底与补全；同级按延迟升序
+  okList.sort((a, b) => {
+    const tierA = a.s.source === "BBA" ? 0 : 1;
+    const tierB = b.s.source === "BBA" ? 0 : 1;
+    if (tierA !== tierB) return tierA - tierB;
+    return a.ms - b.ms;
+  });
+
+  const best = okList[0];
+  return {
+    best: {
+      ...best.hit,
+      label: best.s.sourceName || best.hit.source,
+      probeMs: best.ms,
+    },
+    sourceLatencies,
+  };
+}
+
+/**
+ * 解析可播地址（双源自动补全 + 优选清晰度高且延迟低的可播线路）。
  * @param {string|number} compositeId 影片 ID（dd:<id> 或 mac:<id>）
  * @param {{ source?: string, episode?: number|string }} [opts]
  * @returns {Promise<object>}
@@ -510,154 +730,81 @@ async function playback(compositeId, opts = {}) {
     return { ok: false, error: "缺少影片 ID", attempts };
   }
 
-  // MacCMS 路线
-  if (idStr.startsWith("mac:")) {
-    const macId = idStr.slice(4);
-    const macDetail = await loadMacDetail(macId);
-    if (!macDetail) {
-      return { ok: false, error: "影片不存在", attempts };
-    }
-    const rankedMac = scores.rank(macDetail.rawSources);
-    for (const s of rankedMac) {
-      if (opts.source && s.source !== opts.source) continue;
-      const ep = pickEpisode(s.episodes, opts.episode);
-      if (!ep) continue;
-      const hit = await trySource(s, ep, attempts, { referer: macDetail.referer });
-      if (hit) {
-        return {
-          ok: true,
-          ...hit,
-          vod: { name: macDetail.name, pic: macDetail.pic },
-          attempts,
-        };
-      }
-    }
-    return {
-      ok: false,
-      error: "上游源不可播",
-      vod: { name: macDetail.name, pic: macDetail.pic },
-      attempts,
-      hint: "MacCMS 源为直连地址，受出口 IP 地域限制（常见 403 地域封锁）。部署到国内服务器可显著提升可播率。",
-    };
-  }
-
-  // dduotv 路线
-  const vodId = idStr.replace(/^dd:/, "");
-  let dduoDetail;
+  let vodDetail;
   try {
-    dduoDetail = await loadDduoDetail(vodId);
+    vodDetail = idStr.startsWith("mac:")
+      ? await loadMacDetail(idStr.slice(4))
+      : await loadDduoDetail(idStr.replace(/^dd:/, ""));
   } catch (err) {
     return { ok: false, error: `获取详情失败: ${err.message}`, attempts };
   }
-  if (!dduoDetail) {
+
+  if (!vodDetail) {
     return { ok: false, error: "影片不存在", attempts };
   }
 
-  const vodBrief = { name: dduoDetail.name, pic: dduoDetail.pic };
+  const vodBrief = { name: vodDetail.name, pic: vodDetail.pic };
+  const allSources = vodDetail.rawSources || [];
 
-  // 第 1 轮：详情线路（按源质量记忆权重排序）
-  const rankedSources = scores.rank(dduoDetail.rawSources);
-  for (const s of rankedSources) {
-    if (opts.source && s.source !== opts.source) continue;
-    const ep = pickEpisode(s.episodes, opts.episode);
-    if (!ep) continue;
-    const hit = await trySource(s, ep, attempts);
-    if (hit) {
-      return { ok: true, ...hit, vod: vodBrief, attempts };
-    }
-  }
-
-  // 指定 source 且失败时，直接返回该源失败原因，绝不回退其它源
+  // 指定单源：只测指定源，失败直接返回原因不回退
   if (opts.source) {
-    const why = attempts.find((a) => a.source === opts.source) || attempts[0] || {};
-    const reason = why.msg || why.error || "该线路不存在或无对应集数";
-    let hint = "请切换其它可用线路重试。";
-    if (/PLATFORM_NOT_ALLOWED/.test(reason)) {
-      hint = "该线路为 APP 专享（PLATFORM_NOT_ALLOWED），Web 端无法解码，请切换其它线路。";
-    } else if (/占位图/.test(reason)) {
-      hint = "该线路分片返回二维码占位图（APP 专享），请切换其它线路。";
-    } else if (why.isMixedContent) {
-      hint = "该线路为 HTTP 明文地址，建议通过 /proxy?u= 代理播放或切换 HTTPS 线路。";
+    const target = allSources.find((s) => s.source === opts.source);
+    if (!target) {
+      return {
+        ok: false,
+        error: `线路 ${opts.source} 不存在`,
+        reason: "该影片暂无此线路",
+        source: opts.source,
+        vod: vodBrief,
+        attempts,
+      };
     }
+    const ep = pickEpisode(target.episodes, opts.episode);
+    if (!ep) {
+      return {
+        ok: false,
+        error: `线路 ${opts.source} 无对应集数`,
+        reason: "集数超出范围",
+        source: opts.source,
+        vod: vodBrief,
+        attempts,
+      };
+    }
+    const t0 = Date.now();
+    const hit = await trySource(target, ep, attempts, { referer: target.referer || null });
+    const ms = Date.now() - t0;
+    const sourceLatencies = { [target.source]: { ok: Boolean(hit), ms, label: target.sourceName || target.source } };
+    if (hit) {
+      return { ok: true, ...hit, label: target.sourceName || hit.source, probeMs: ms, sourceLatencies, vod: vodBrief, attempts };
+    }
+    const why = attempts[0] || {};
     return {
       ok: false,
-      error: `线路 ${opts.source} 不可用`,
-      reason,
+      error: `线路 ${target.sourceName || opts.source} 不可用`,
+      reason: why.msg || "解码或可播性校验失败",
       source: opts.source,
+      sourceLatencies,
       vod: vodBrief,
       attempts,
-      hint,
+      hint: "请点击切换另一条线路重试。",
     };
   }
 
-  // 第 2 轮：aggregate 站外池兜底（若用户强制指定了不存在的 source 则跳过站外池）
-  if (!opts.source) {
-    try {
-      let pool = await dduotv.searchAggregate({ vodId });
-      if (!pool.length && dduoDetail.name && dduoDetail.year) {
-        pool = await dduotv.searchAggregate({
-          name: dduoDetail.name,
-          year: dduoDetail.year,
-        });
-      }
-      if (!pool.length && dduoDetail.name) {
-        pool = await dduotv.searchAggregate({
-          name: dduoDetail.name,
-        });
-      }
-
-      const aggCandidates = [];
-      for (const item of pool) {
-        const parsed = dduotv.parsePlay(item.vod_play_from, item.vod_play_url, [
-          {
-            from: item.vod_play_from,
-            show: item.site_name,
-            sort: item.sort,
-            decode_status: item.decode_status,
-          },
-        ]);
-        for (const s of parsed) {
-          scores.setSortHint(s.source, s.sort);
-          aggCandidates.push({ sourceObj: s, label: item.site_name });
-        }
-      }
-
-      const rankedAgg = aggCandidates.sort(
-        (a, b) => scores.weight(b.sourceObj.source, b.sourceObj.sort) - scores.weight(a.sourceObj.source, a.sourceObj.sort)
-      );
-
-      for (const cand of rankedAgg) {
-        const ep = pickEpisode(cand.sourceObj.episodes, opts.episode) || cand.sourceObj.episodes[0];
-        if (!ep) continue;
-        const hit = await trySource(cand.sourceObj, ep, attempts, { label: cand.label });
-        if (hit) {
-          return { ok: true, ...hit, vod: vodBrief, attempts, viaAggregate: true };
-        }
-      }
-    } catch (err) {
-      log.warn(`aggregate 兜底查询失败 (vodId=${vodId}): ${err.message}`);
-      attempts.push({ source: "aggregate", ok: false, msg: err.message });
-    }
+  // 自动模式：并行测 BB蓝光 + 红牛高清，自动挑出可播且清晰度高、延迟低的线路
+  const { best, sourceLatencies } = await selectBestPlayable(allSources, opts.episode, attempts);
+  if (best) {
+    return { ok: true, ...best, sourceLatencies, vod: vodBrief, attempts };
   }
 
   const reasons = [...new Set(attempts.map((a) => a.msg || a.error).filter(Boolean))];
-  const hasPlaceholder = attempts.some((a) => /占位图/.test(a.msg || ""));
-  const hasPlatformLock = attempts.some((a) => /PLATFORM_NOT_ALLOWED/.test(a.msg || ""));
-  const hasMixed = attempts.some((a) => Boolean(a.isMixedContent));
-  const hints = [];
-  if (hasPlatformLock) hints.push("部分线路为 APP 专享（PLATFORM_NOT_ALLOWED）");
-  if (hasPlaceholder) hints.push("部分线路分片为二维码占位图（需 APP 观看）");
-  if (hasMixed) hints.push("部分线路为 HTTP 混合内容地址，需通过 /proxy?u= 代理播放");
-
   return {
     ok: false,
-    error: "当前暂无可用 Web 播放线路",
+    error: "当前暂无可用播放线路",
+    sourceLatencies,
     vod: vodBrief,
     attempts,
-    hint: hints.length
-      ? `${hints.join("；")}，建议稍后重试或切换其它影片。`
-      : "全部线路均未通过解码或媒体分片校验，请稍后重试。",
-    diagnostic: { reasons, hasPlaceholder, hasPlatformLock, hasMixed },
+    hint: "BB蓝光与红牛高清均未找到可播资源，建议换一部影片或稍后重试。",
+    diagnostic: { reasons, hasPlaceholder: false, hasPlatformLock: false, hasMixed: false },
   };
 }
 
@@ -789,6 +936,8 @@ async function warmup(vodIds = config.WARMUP_VOD_IDS) {
 
 module.exports = {
   home,
+  fallbackRanking,
+  fallbackFilter,
   search,
   detail,
   playback,

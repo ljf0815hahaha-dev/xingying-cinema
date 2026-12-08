@@ -40,9 +40,7 @@ const DEFAULT_SEED_DOMAINS = [
 ];
 
 const DEFAULT_UPSTREAM_B = [
-  { name: "量子", host: "cj.lziapi.com", ref: null },
-  { name: "暴风", host: "bfzyapi.com", ref: "https://bfzyapi.com/" },
-  { name: "非凡", host: "cj.ffzyapi.com", ref: "https://ffzyapi.com/" },
+  { name: "红牛", host: "www.hongniuzy2.com", ref: "https://www.hongniuzy2.com/" },
 ];
 
 const VALID_LOG_LEVELS = new Set(["error", "warn", "info", "debug"]);
@@ -152,8 +150,9 @@ function buildDefaults() {
       shutdownGraceMs: 10 * MS_PER_SECOND,
     },
 
-    // 仅专精多多影视（dduotv）源；默认关闭 MacCMS 采集站避免多余耗时与无效源
-    ENABLE_MACCMS: false,
+    // 仅保留 BB蓝光 (BBA) 作为多多站内线路，并开启红牛资源站双源自动补全
+    ENABLE_MACCMS: true,
+    ALLOWED_DDUO_SOURCES: ["BBA"],
     PREFER_MACCMS: false,
     ENABLE_REMOTE_PROBE: true,
     WARMUP_VOD_IDS: [363, 168557, 166331],

@@ -1,12 +1,12 @@
 {
-  "name": "星影聚合 · CINEMA",
-  "short_name": "星影聚合",
-  "description": "多源高清影视聚合观影平台",
+  "name": "万能的小王宝宝",
+  "short_name": "小王宝宝",
+  "description": "万能的小王宝宝 · 高清软萌追剧小窝",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#080a10",
-  "theme_color": "#080a10",
+  "background_color": "#fff8f5",
+  "theme_color": "#ff7aa8",
   "icons": [
     {
       "src": "/favicon.svg",

@@ -57,7 +57,7 @@ struct ContentView: View {
                     await loadHome()
                 }
             }
-            .navigationTitle("星影聚合")
+            .navigationTitle("万能的小王宝宝")
             .navigationBarTitleDisplayMode(.inline)
             .fullScreenCover(item: $activePlay) { target in
                 NativeTheaterView(vodId: target.id, initialEpisode: target.episode)
